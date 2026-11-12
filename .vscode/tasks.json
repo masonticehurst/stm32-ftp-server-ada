@@ -38,7 +38,13 @@
                 "-f",
                 "board/stm32f746g-disco.cfg",
                 "-c",
-                "program bin/ftp_server verify reset exit"
+                "program bin/ftp_server verify",
+                "-c",
+                "reset halt",
+                "-c",
+                "reset run",
+                "-c",
+                "shutdown"
             ],
             "group": "build",
             "problemMatcher":

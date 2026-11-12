@@ -16,7 +16,7 @@ project ftp_server is
    end case;
    for Runtime ("Ada") use "embedded-" & Runtime_Device;
 
-   for Source_Dirs use ("src/", "src/gui", "config/");
+   for Source_Dirs use ("src/", "src/gui", "src/network", "config/");
    for Object_Dir use "obj/" & ftp_server_Config.Build_Profile;
    for Create_Missing_Dirs use "True";
    for Exec_Dir use "bin";
