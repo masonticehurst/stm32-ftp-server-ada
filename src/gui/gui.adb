@@ -1,6 +1,6 @@
 --  This code was originally written for the Ada_Drivers_Library open source pakage
 --  it has been intentionally modified and extended by me (Mason Ticehurst)
---  for use in the ENPM615 course
+--  for use in the ENPM818M course
 with GUI;
 with STM32.Board;             use STM32.Board;
 with Bitmapped_Drawing;

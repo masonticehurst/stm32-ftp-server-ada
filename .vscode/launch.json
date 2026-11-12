@@ -10,7 +10,7 @@
             "type": "cortex-debug",
             "request": "launch",
             "cwd": "${workspaceRoot}",
-            "executable": "${workspaceRoot}/bin/assignment2",
+            "executable": "${workspaceRoot}/bin/ftp_server",
             "device": "STM32F746NG",
             "configFiles": [
                 "board/stm32f746g-disco.cfg"

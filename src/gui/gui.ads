@@ -2,7 +2,7 @@
 --  and strings out to the LCD.
 --  This code was originally written for the Ada_Drivers_Library open source pakage
 --  it has been intentionally modified and extended by me (Mason Ticehurst)
---  for use in the ENPM615 course
+--  for use in the ENPM818M course
 
 with BMP_Fonts; use BMP_Fonts;
 

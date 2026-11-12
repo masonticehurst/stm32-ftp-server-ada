@@ -1,7 +1,7 @@
-with "config/assignment2_config.gpr";
+with "config/ftp_server_config.gpr";
 with "config/stm32_hal_config.gpr";
 
-project assignment2 is
+project ftp_server is
 
    for Target use "arm-eabi";
    
@@ -17,13 +17,13 @@ project assignment2 is
    for Runtime ("Ada") use "embedded-" & Runtime_Device;
 
    for Source_Dirs use ("src/", "src/gui", "config/");
-   for Object_Dir use "obj/" & assignment2_Config.Build_Profile;
+   for Object_Dir use "obj/" & ftp_server_Config.Build_Profile;
    for Create_Missing_Dirs use "True";
    for Exec_Dir use "bin";
-   for Main use ("assignment2.adb");
+   for Main use ("ftp_server.adb");
 
    package Compiler is
-      for Default_Switches ("Ada") use assignment2_Config.Ada_Compiler_Switches;
+      for Default_Switches ("Ada") use ftp_server_Config.Ada_Compiler_Switches;
    end Compiler;
 
    package Binder is
@@ -34,4 +34,4 @@ project assignment2 is
       for Artifacts (".") use ("share");
    end Install;
 
-end assignment2;
+end ftp_server;

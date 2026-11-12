@@ -38,7 +38,7 @@
                 "-f",
                 "board/stm32f746g-disco.cfg",
                 "-c",
-                "program bin/assignment2 verify reset exit"
+                "program bin/ftp_server verify reset exit"
             ],
             "group": "build",
             "problemMatcher":
