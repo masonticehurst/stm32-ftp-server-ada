@@ -54,13 +54,10 @@ The credentials are set in `Login_OK` in `src/ftp/ftp.adb`.
 
 ## Screenshots
 
-The LCD shows the board's network status, the connected client, and the progress of the current transfer.
-
 | Client connected | Uploading | Downloading |
 |---|---|---|
 | ![A client logged in](docs/images/connected.png) | ![An upload in progress, with bytes received so far](docs/images/upload.png) | ![A download in progress, with the percentage done](docs/images/download.png) |
 
-An upload's size isn't known until it ends, so the server shows the bytes received so far under a moving activity bar. A download shows the percentage done.
 
 ## Limitations
 
