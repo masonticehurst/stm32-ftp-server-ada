@@ -2,3 +2,8 @@
 /bin/
 /alire/
 /config/
+
+# Editor and tool files kept out of the repository
+.vscode/settings.json
+.als-alire
+~$*

@@ -21,7 +21,6 @@
                 "gdb_breakpoint_override hard"
             ],
             "svdFile": "${workspaceFolder}/.vscode/STM32F746.svd",
-            "runToEntryPoint": "main",
             "preLaunchCommands": [
                 "set remotetimeout 10000"
             ],

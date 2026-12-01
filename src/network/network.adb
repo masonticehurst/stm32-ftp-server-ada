@@ -2,41 +2,46 @@ with Ada.Real_Time;                use Ada.Real_Time;
 with Ada.Synchronous_Task_Control; use Ada.Synchronous_Task_Control;
 with Interfaces;                   use Interfaces;
 with System;
-with System.Storage_Elements;
 
 with Ethernet.MDIO;
 with Ethernet.PHY_Management;
-with Net.DHCP;
+with Net.DHCP;             use Net.DHCP;
+with Net.DNS;
 with Net.Generic_Receiver;
 with Net.Interfaces;
+with Net.NTP;
 with Net.Protos.Arp;
-with Net.STM32_Interfaces;
-with Net.Utils;
+with Net.STM32_Interfaces; use Net.STM32_Interfaces;
 
-with Serial_Log;
+with TCP;
+with Clock;
 
 package body Network is
 
-   use type Net.DHCP.State_Type;
+   Board_MAC : constant Net.Ether_Addr := (0, 16#81#, 16#E1#, 5, 5, 1);
 
    --  The on-board LAN8742A PHY answers at MDIO address 0
    PHY_Address : constant Ethernet.MDIO.PHY_Index := 0;
 
-   --  The enet_stm32 driver only knows MDIO clock dividers for a bus clock
-   --  below 180 MHz and raises Program_Error above that. This board runs at
-   --  200 MHz, where the divider for the 150-180 MHz band (/102) is still the
-   --  right one, so the driver is told the bus is just under 180 MHz.
-   MDIO_Bus_Clock : constant := 179_999_999;
+   MAC  : aliased STM32_Ifnet;
+   DHCP : Client;
 
-   Poll_Period : constant Time_Span := Milliseconds (100);
-   ARP_Period  : constant Time_Span := Seconds (1);
+   --  The time comes from the NTP server that the DHCP server names, or
+   --  failing that, from the public pool
+   NTP_Host    : constant String := "pool.ntp.org";
+   Time_Lookup : aliased Net.DNS.Query;
+   Time_Client : aliased Net.NTP.Client;
 
-   MAC  : aliased Net.STM32_Interfaces.STM32_Ifnet;
-   DHCP : Net.DHCP.Client;
+   type Time_Step is (Find_Server, Resolving, Syncing);
 
-   --  Task that takes received frames from the driver and dispatches them
-   --  (ARP, ICMP, UDP/DHCP). It runs above the network task and the main
-   --  loop so replies are handled as soon as they arrive.
+   Time_Server : Net.Ip_Addr := (others => 0);
+
+   Step     : Time_Step := Find_Server;
+   Retry_At : Time      := Time_First;
+   Next_NTP : Time      := Time_First;
+
+   --  Task that dispatches received frames (ARP, ICMP, UDP, TCP). It runs
+   --  above the network task so replies are handled as soon as they arrive.
    package LAN_Receiver is new Net.Generic_Receiver
      (Ifnet    => Net.Interfaces.Ifnet_Type'Class (MAC),
       Priority => System.Default_Priority + 2);
@@ -50,45 +55,29 @@ package body Network is
       Data : Info;
    end Shared;
 
-   task Manager with
-      Storage_Size         => 16 * 1_024,
-      Secondary_Stack_Size => 2 * 1_024,
-      Priority             => System.Default_Priority + 1
-   ;
-
-   ------------
-   -- Shared --
-   ------------
-
    protected body Shared is
-
       procedure Set (Value : Info) is
       begin
          Data := Value;
       end Set;
 
       function Get return Info is (Data);
-
    end Shared;
 
-   -----------------
-   -- PHY_Present --
-   -----------------
+   task Manager with
+      Storage_Size         => 16 * 1_024,
+      Secondary_Stack_Size => 2 * 1_024,
+      Priority             => System.Default_Priority + 1
+   ;
 
-   --  True when a PHY answers on the MDIO bus (its ID register is neither
-   --  all zeroes nor all ones)
+   --  True when the PHY's ID register reads as neither all zeroes nor ones
    function PHY_Present return Boolean is
-      PHY_ID_1 : constant Ethernet.MDIO.Register_Index := 2;
-      Value    : Unsigned_16;
-      Ok       : Boolean;
+      Value : Unsigned_16;
+      Ok    : Boolean;
    begin
-      MAC.MDIO.Read_Register (PHY_Address, PHY_ID_1, Value, Ok);
-      return Ok and then Value /= 0 and then Value /= 16#FFFF#;
+      MAC.MDIO.Read_Register (PHY_Address, 2, Value, Ok);
+      return Ok and then Value not in 0 | 16#FFFF#;
    end PHY_Present;
-
-   ----------------
-   -- Link_Is_Up --
-   ----------------
 
    function Link_Is_Up return Boolean is
       PHY : Ethernet.PHY_Management.PHY_Status;
@@ -98,121 +87,136 @@ package body Network is
       return Ok and then PHY.Link_Up;
    end Link_Is_Up;
 
-   -------------
-   -- Manager --
-   -------------
+   ---------------
+   -- Keep_Time --
+   ---------------
+
+   --  One step of finding an NTP server, then of keeping in step with it.
+   --  Called by the network task while the board has an address.
+   procedure Keep_Time is
+      use type Net.Ip_Addr;
+      No_Address : constant Net.Ip_Addr := (others => 0);
+      Server     : Net.Ip_Addr;
+      Error      : Net.Error_Code;
+      Reference  : Net.NTP.NTP_Reference;
+   begin
+      case Step is
+         when Find_Server =>
+            if Ada.Real_Time.Clock < Retry_At then
+               return;
+            end if;
+
+            Server := DHCP.Get_Config.Ntp;
+            if Server /= No_Address then
+               Time_Server := Server;
+               Time_Client.Initialize (MAC'Access, Time_Server);
+               Step := Syncing;
+            else
+               Time_Lookup.Resolve (MAC'Access, NTP_Host, Error);
+               Step     := Resolving;
+               Retry_At := Ada.Real_Time.Clock + Seconds (30);
+            end if;
+
+         when Resolving =>
+            case Time_Lookup.Get_Status is
+               when Net.DNS.NOERROR =>
+                  Time_Server := Time_Lookup.Get_Ip;
+                  Time_Client.Initialize (MAC'Access, Time_Server);
+                  Step := Syncing;
+
+               when Net.DNS.PENDING =>
+                  if Ada.Real_Time.Clock > Retry_At then
+                     Step := Find_Server;
+                  end if;
+
+               when others =>
+                  Step     := Find_Server;
+                  Retry_At := Ada.Real_Time.Clock + Seconds (30);
+            end case;
+
+         when Syncing =>
+            if Ada.Real_Time.Clock >= Next_NTP then
+               Time_Client.Process (Next_NTP);
+            end if;
+
+            Reference := Time_Client.Get_Reference;
+            if Reference.Status in Net.NTP.SYNCED | Net.NTP.RESYNC then
+               Clock.Set (Reference);
+            end if;
+      end case;
+   end Keep_Time;
 
    task body Manager is
-      State      : Info;
-      Link       : Boolean;
-      Was_Link   : Boolean := False;
-      Was_Status : Status  := Starting;
-      Ignore     : Time;
-      Next_Poll  : Time;
-      Next_ARP   : Time;
-
-      procedure Publish (New_Status : Status) is
-      begin
-         State.State := New_Status;
-         Shared.Set (State);
-      end Publish;
-
+      State        : Info;
+      Link, Leased : Boolean  := False;
+      Next_Poll    : Time;
+      Next_ARP     : Time;
+      Ignore       : Time;
+      Bus_Clock    : constant := 179_999_999;
    begin
       Suspend_Until_True (Started);
+      MAC.Mac   := Board_MAC;
+      State.MAC := Board_MAC;
 
-      MAC.Mac   := (16#00#, 16#81#, 16#E1#, 16#05#, 16#05#, 16#01#);
-      State.MAC := MAC.Mac;
-      Serial_Log.Put_Line ("ETH: MAC " & Net.Utils.To_String (MAC.Mac));
+      --  Taken from Network demos...
+      --  The MAC reset in Configure never completes without the clock that
+      --  the PHY supplies, so first make sure the PHY answers
+      MAC.MDIO.Configure (STM32F42X_Pins, HCLK => Bus_Clock);
+      if not PHY_Present then
+         State.State := PHY_Not_Found;
+         Shared.Set (State);
+         while not PHY_Present loop
+            delay until Ada.Real_Time.Clock + Seconds (1);
+         end loop;
+      end if;
 
-      --  Bring up the management bus first and make sure the PHY is there:
-      --  the MAC reset in Configure below never completes without the 50 MHz
-      --  reference clock that the PHY supplies.
-      MAC.MDIO.Configure
-        (Net.STM32_Interfaces.STM32F42X_Pins, HCLK => MDIO_Bus_Clock);
-
-      while not PHY_Present loop
-         if State.State /= PHY_Not_Found then
-            Serial_Log.Put_Line ("ETH: PHY not responding");
-            Publish (PHY_Not_Found);
-         end if;
-         delay until Clock + Seconds (1);
-      end loop;
-
-      MAC.Configure
-        (Net.STM32_Interfaces.STM32F42X_Pins, RMII => True,
-         HCLK                                      => MDIO_Bus_Clock);
+      --  Taken from ada-enet demo code...
+      MAC.Configure (STM32F42X_Pins, RMII => True, HCLK => Bus_Clock);
       LAN_Receiver.Start;
+      TCP.Initialize (MAC'Access);
       DHCP.Initialize (MAC'Access);
-      Serial_Log.Put_Line ("ETH: driver ready");
 
-      Next_Poll := Clock;
+      Next_Poll := Ada.Real_Time.Clock;
       Next_ARP  := Next_Poll;
 
       loop
          Link := Link_Is_Up;
 
-         if Link /= Was_Link then
-            Was_Link := Link;
-            Serial_Log.Put_Line
-              (if Link then "ETH: cable connected"
-               else "ETH: cable unplugged");
-         end if;
-
-         --  The DHCP client only runs while there is a link. Its retry timer
-         --  keeps expiring while the cable is out, so it sends a request as
-         --  soon as the cable is plugged in.
+         --  The DHCP retry timer keeps running while the cable is out, so a
+         --  request goes out as soon as it is plugged in
          if Link then
             DHCP.Process (Ignore);
          end if;
 
-         if Clock >= Next_ARP then
+         if Ada.Real_Time.Clock >= Next_ARP then
             Net.Protos.Arp.Timeout (MAC);
-            Next_ARP := Next_ARP + ARP_Period;
+            Next_ARP := Next_ARP + Seconds (1);
          end if;
 
-         State.IP      := MAC.Ip;
-         State.Netmask := MAC.Netmask;
-         State.Gateway := MAC.Gateway;
+         Leased :=
+           DHCP.Get_State in STATE_BOUND | STATE_RENEWING | STATE_REBINDING;
 
-         if not Link then
-            Publish (Cable_Unplugged);
-         elsif DHCP.Get_State in Net.DHCP.STATE_BOUND |
-               Net.DHCP.STATE_RENEWING | Net.DHCP.STATE_REBINDING
-         then
-            Publish (Connected);
-         else
-            Publish (Acquiring_Address);
+         if Leased then
+            Keep_Time;
          end if;
 
-         if State.State /= Was_Status then
-            Was_Status := State.State;
-            if State.State = Connected then
-               Serial_Log.Put_Line
-                 ("ETH: IP " & Net.Utils.To_String (State.IP) & " mask " &
-                  Net.Utils.To_String (State.Netmask) & " gateway " &
-                  Net.Utils.To_String (State.Gateway));
-            elsif State.State = Acquiring_Address then
-               Serial_Log.Put_Line ("ETH: requesting address (DHCP)");
-            end if;
-         end if;
+         State :=
+           (State =>
+              (if not Link then Cable_Unplugged elsif Leased then Connected
+               else Acquiring_Address),
+            MAC     => MAC.Mac, IP => MAC.Ip, Netmask => MAC.Netmask,
+            Gateway => MAC.Gateway);
+         Shared.Set (State);
 
-         Next_Poll := Next_Poll + Poll_Period;
+         Next_Poll := Next_Poll + Milliseconds (100);
          delay until Next_Poll;
       end loop;
    end Manager;
-
-   -----------
-   -- Start --
-   -----------
 
    procedure Initialize is
    begin
       Set_True (Started);
    end Initialize;
-
-   -------------
-   -- Current --
-   -------------
 
    function Current return Info is (Shared.Get);
 

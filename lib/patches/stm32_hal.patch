@@ -1,0 +1,113 @@
+diff --git a/alire.toml b/alire.toml
+--- a/alire.toml
++++ b/alire.toml
+@@ -11,6 +11,7 @@
+ 
+ [[depends-on]]
+ cortex_m = "0.5.0"
++adl_middleware = "0.4.0-dev"
+ #hal = "0.3.0"
+ 
+ [configuration]
+@@ -35,6 +36,11 @@
+ #cortex_m.core = "m4f"
+ cortex_m.core = "m7f"
+ 
++[build-switches]
++"*".style_checks = "no"
++"*".optimization = ["-O0", "-g"]
++
+ [[pins]]
+ gnat_arm_elf = { version='12.2.1' }
+-hal = { url="https://github.com/Fabien-Chouteau/hal.git", branch="release/0.4" }
++hal = { path='../hal' }
++adl_middleware = { path='../adl_middleware' }
+\ No newline at end of file
+diff --git a/src/drivers/sd/v1/stm32-sdmmc.adb b/src/drivers/sd/v1/stm32-sdmmc.adb
+index 1640921..bda6a62 100644
+--- a/src/drivers/sd/v1/stm32-sdmmc.adb
++++ b/src/drivers/sd/v1/stm32-sdmmc.adb
+@@ -35,9 +35,9 @@ with System;                 use System;
+ with System.Machine_Code;
+ 
+ with SDMMC_SVD;              use SDMMC_SVD;
+---with STM32.Device;           use STM32.Device;
++with STM32.Device;           use STM32.Device;
+ with STM32_SVD.RCC;          use STM32_SVD.RCC;
+---with SDMMC_Init;
++with SDMMC_Init;
+ with STM32.DMA;              use STM32.DMA;
+ with Cortex_M.Cache;         use Cortex_M.Cache;
+ with STM32.DMA.Interrupts;   use STM32.DMA.Interrupts;
+@@ -940,7 +940,7 @@ package body STM32.SDMMC is
+       Ret : SD_Error;
+    begin
+       -- TODO : Fix, as-is its pulling into middleware? (sdmmc_init.ads/b is in middleware)
+-      -- SDMMC_Init.Card_Identification_Process (This, This.Info, Ret);
++      SDMMC_Init.Card_Identification_Process (This, This.Info, Ret);
+       This.Card_Type := This.Info.Card_Type;
+       This.RCA       := This.Info.RCA;
+ 
+@@ -1075,10 +1075,18 @@ package body STM32.SDMMC is
+          exit when not Get_Flag (This, TX_Active);
+       end loop;
+ 
++      --  The card is told to stop either way, but an error in the transfer
++      --  itself must not be hidden by a successful stop
+       if Last_Operation (This) =
+         Write_Multiple_Blocks_Operation
+       then
+-         Ret := Stop_Transfer (This);
++         declare
++            Stop_Err : constant SD_Error := Stop_Transfer (This);
++         begin
++            if Ret = OK then
++               Ret := Stop_Err;
++            end if;
++         end;
+       end if;
+ 
+       Clear_All_Status (This.TX_DMA_Int.Controller.all, This.TX_DMA_Int.Stream);
+@@ -1087,7 +1095,7 @@ package body STM32.SDMMC is
+       declare
+          Data_Incomplete : constant Boolean :=
+                              This.TX_DMA_Int.Buffer_Error and then
+-                                 Items_Transferred (This.TX_DMA_Int.Controller.all, This.TX_DMA_Int.Stream)
++                                 Natural (Items_Transferred (This.TX_DMA_Int.Controller.all, This.TX_DMA_Int.Stream))
+                                  /= Data'Length / 4;
+       begin
+          return Ret = OK
+@@ -1341,10 +1349,13 @@ package body STM32.SDMMC is
+ 
+       Clear_Static_Flags (This);
+ 
+-      --  wait until card is ready for data added
++      --  wait until card is ready for data added. A card may stay busy
++      --  writing the previous blocks for up to 250 ms (500 ms for SDXC) by
++      --  the SD specification, and slow cards take longer still, so 100 ms
++      --  made writes fail now and then.
+       Wait_Ready_Loop :
+       loop
+-         if Clock - Start > Milliseconds (100) then
++         if Clock - Start > Milliseconds (1000) then
+             Timeout := True;
+             exit Wait_Ready_Loop;
+          end if;
+diff --git a/src/drivers/usart/v1/stm32-usart.adb b/src/drivers/usart/v1/stm32-usart.adb
+index d1cd648..de5546f 100644
+--- a/src/drivers/usart/v1/stm32-usart.adb
++++ b/src/drivers/usart/v1/stm32-usart.adb
+@@ -131,9 +131,12 @@ package body STM32.USART is
+ 
+       case Conf.Oversampling is
+          when Oversampling_16x =>
++            --  The fraction is in sixteenths here, so it wraps at 16. With
++            --  mod 8, 921_600 baud from the 100 MHz PCLK2 came out as
++            --  1_000_000, which a PC set to 921_600 reads as garbage.
+             This.Periph.CR1.OVER8 := False;
+             This.Periph.BRR.DIV_Fraction :=
+-               BRR_DIV_Fraction_Field (((Frac_Divider * 16) + 50) / 100 mod 8);
++               BRR_DIV_Fraction_Field (((Frac_Divider * 16) + 50) / 100 mod 16);
+          when Oversampling_8x =>
+             This.Periph.CR1.OVER8 := True;
+             This.Periph.BRR.DIV_Fraction :=

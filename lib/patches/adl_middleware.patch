@@ -1,0 +1,561 @@
+diff --git a/src/filesystem/file_io.adb b/src/filesystem/file_io.adb
+index 18af52b..37a0fe3 100644
+--- a/src/filesystem/file_io.adb
++++ b/src/filesystem/file_io.adb
+@@ -214,10 +214,22 @@ package body File_IO is
+       Length : File_Size)
+       return File_Size
+    is
+-      Ret    : HALFS.File_Size;
+       Status : Status_Code;
++   begin
++      return Write (File, Addr, Length, Status);
++   end Write;
++
++   function Write
++     (File   : File_Descriptor;
++      Addr   : System.Address;
++      Length : File_Size;
++      Status : out Status_Code)
++      return File_Size
++   is
++      Ret : HALFS.File_Size;
+    begin
+       if File.Handle = null then
++         Status := Invalid_Object_Entry;
+          return 0;
+       end if;
+ 
+@@ -368,6 +380,12 @@ package body File_IO is
+          Ret.Hidden       := Node.Is_Hidden;
+          Ret.Symlink      := Node.Is_Symlink;
+          Ret.Size         := Convert (Node.Size);
++         Ret.Date         := 0;
++         Ret.Time         := 0;
++         if Node.all in FAT_Node'Class then
++            Ret.Date := HAL.UInt16 (FAT_Node'Class (Node.all).Modified.Date);
++            Ret.Time := HAL.UInt16 (FAT_Node'Class (Node.all).Modified.Time);
++         end if;
+          Node.Close;
+          return Ret;
+       end;
+@@ -435,6 +453,30 @@ package body File_IO is
+       return Convert (FS.Remove_Directory (Path (Idx .. Path'Last)));
+    end Remove_Directory;
+ 
++   ----------------------
++   -- Create_Directory --
++   ----------------------
++
++   function Create_Directory (Path : String) return Status_Code is
++      Idx : Natural;
++      FS  : Any_Filesystem_Driver;
++   begin
++      Split (Path, FS, Idx);
++
++      if FS = null then
++         return No_Such_Path;
++      end if;
++
++      --  HAL.Filesystem has no operation for this, so it is only available
++      --  where the driver provides it
++      if FS.all not in FAT_Filesystem'Class then
++         return Operation_Not_Permitted;
++      end if;
++
++      return Convert
++        (FAT_Filesystem (FS.all).Create_Directory (Path (Idx .. Path'Last)));
++   end Create_Directory;
++
+    ---------------
+    -- Copy_File --
+    ---------------
+diff --git a/src/filesystem/file_io.ads b/src/filesystem/file_io.ads
+index 4307bf2..19cc03a 100644
+--- a/src/filesystem/file_io.ads
++++ b/src/filesystem/file_io.ads
+@@ -33,6 +33,7 @@
+ --  more info, see the file system chapter of the documentation.
+ 
+ with System;
++with HAL;
+ with HAL.Block_Drivers;
+ 
+ with HAL.Filesystem;
+@@ -115,6 +116,12 @@ package File_IO is
+                    Length : File_Size)
+                    return File_Size;
+ 
++   function Write (File   : File_Descriptor;
++                   Addr   : System.Address;
++                   Length : File_Size;
++                   Status : out Status_Code)
++                   return File_Size;
++
+    function Offset (File : File_Descriptor)
+                     return File_Size;
+ 
+@@ -151,6 +158,8 @@ package File_IO is
+       Hidden       : Boolean;
+       Symlink      : Boolean;
+       Size         : File_Size;
++      Date         : HAL.UInt16;
++      Time         : HAL.UInt16;
+    end record;
+ 
+    Invalid_Dir_Entry : constant Directory_Entry;
+@@ -166,6 +175,10 @@ package File_IO is
+ 
+    function Remove_Directory (Path : String) return Status_Code;
+ 
++   function Create_Directory (Path : String) return Status_Code;
++   --  Creates the directory Path. Its parent directory must exist. Only
++   --  supported on FAT volumes; others return Operation_Not_Permitted.
++
+    function Copy_File (Source_Path, Destination_Path : String;
+                        Buffer_Size : Positive := 512)
+                        return Status_Code;
+@@ -207,7 +220,9 @@ private
+       Read_Only    => False,
+       Hidden       => False,
+       Symlink      => False,
+-      Size         => 0);
++      Size         => 0,
++      Date         => 0,
++      Time         => 0);
+ 
+    for Status_Code use
+      (OK                      => HAL.Filesystem.OK'Enum_Rep,
+diff --git a/src/filesystem/filesystem-fat-directories.adb b/src/filesystem/filesystem-fat-directories.adb
+index fd2a4c0..171c72c 100644
+--- a/src/filesystem/filesystem-fat-directories.adb
++++ b/src/filesystem/filesystem-fat-directories.adb
+@@ -50,6 +50,15 @@ package body Filesystem.FAT.Directories is
+    --  Finds a sequence of deleted entries that can fit Num_Entries.
+    --  Returns the first entry of this sequence
+ 
++   function Creation (Stamp : Time_Stamp) return String is
++     (ASCII.NUL & ASCII.NUL &
++      Character'Val (Stamp.Time and 16#FF#) &
++      Character'Val (Shift_Right (Stamp.Time, 8)) &
++      Character'Val (Stamp.Date and 16#FF#) &
++      Character'Val (Shift_Right (Stamp.Date, 8)) &
++      Character'Val (Stamp.Date and 16#FF#) &
++      Character'Val (Shift_Right (Stamp.Date, 8)));
++
+    --------------
+    -- Set_Size --
+    --------------
+@@ -61,6 +70,7 @@ package body Filesystem.FAT.Directories is
+    begin
+       if E.Size /= Size then
+          E.Size := Size;
++         E.Modified := Now;
+          E.Is_Dirty := True;
+       end if;
+    end Set_Size;
+@@ -197,6 +207,8 @@ package body Filesystem.FAT.Directories is
+       --  For now only the size can be modified, so just apply this
+       --  modification
+       Ent.Size := Value.Size;
++      Ent.Date := Value.Modified.Date;
++      Ent.Time := Value.Modified.Time;
+       Value.Is_Dirty := False;
+ 
+       Parent.FS.Window (Block_Off .. Block_Off + 31) := To_Block (Ent);
+@@ -455,6 +467,7 @@ package body Filesystem.FAT.Directories is
+                                    Shift_Left
+                                        (Cluster_Type (D_Entry.Cluster_H), 16)),
+                Size          => D_Entry.Size,
++               Modified      => (D_Entry.Date, D_Entry.Time),
+                Index         => Current_Index - 1,
+                Is_Root       => False,
+                Is_Dirty      => False);
+@@ -546,8 +559,8 @@ package body Filesystem.FAT.Directories is
+              (Shift_Right
+                   (Unsigned_32
+                      (New_Dir.Start_Cluster) and 16#FFFF_0000#, 16)),
+-         Time       => 0,
+-         Date       => 0,
++         Time       => Now.Time,
++         Date       => Now.Date,
+          Cluster_L  => Unsigned_16 (New_Dir.Start_Cluster and 16#FFFF#),
+          Size       => 0);
+       Dot_Dot :=
+@@ -564,8 +577,8 @@ package body Filesystem.FAT.Directories is
+            Unsigned_16
+              (Shift_Right
+                   (Unsigned_32 (Handle.Start_Cluster) and 16#FFFF_0000#, 16)),
+-         Time       => 0,
+-         Date       => 0,
++         Time       => Now.Time,
++         Date       => Now.Date,
+          Cluster_L  => Unsigned_16 (Handle.Start_Cluster and 16#FFFF#),
+          Size       => 0);
+ 
+@@ -689,6 +702,8 @@ package body Filesystem.FAT.Directories is
+ 
+    begin
+       --  Mark the entry's cluster chain as available
++      Ent.FS.Defer_Updates := True;
++
+       loop
+          Next := Ent.FS.Get_FAT (Current);
+          Ret := Ent.FS.Set_FAT (Current, FREE_CLUSTER_VALUE);
+@@ -698,6 +713,12 @@ package body Filesystem.FAT.Directories is
+          Current := Next;
+       end loop;
+ 
++      Ent.FS.Defer_Updates := False;
++
++      if Ent.FS.Write_FAT /= OK then
++         return Disk_Error;
++      end if;
++
+       --  Mark the parent's entry as deleted
+       Ret := Dir.FAT_Open (Handle);
+       if Ret /= OK then
+@@ -743,6 +764,8 @@ package body Filesystem.FAT.Directories is
+          return OK;
+       end if;
+ 
++      Ent.FS.Defer_Updates := True;
++
+       loop
+          Next := Ent.FS.Get_FAT (Current);
+ 
+@@ -766,6 +789,12 @@ package body Filesystem.FAT.Directories is
+          Size    := Size - B_Per_Cluster;
+       end loop;
+ 
++      Ent.FS.Defer_Updates := False;
++
++      if Ent.FS.Write_FAT /= OK and then Ret = OK then
++         Ret := Disk_Error;
++      end if;
++
+       return Ret;
+    end Adjust_Clusters;
+ 
+@@ -1182,6 +1211,7 @@ package body Filesystem.FAT.Directories is
+                Attributes    => Attributes,
+                Start_Cluster => Parent.FS.New_Cluster,
+                Size          => 0,
++               Modified      => Now,
+                Index         => Index + VFAT_Entry'Length,
+                Is_Root       => False,
+                Is_Dirty      => False);
+@@ -1194,13 +1224,13 @@ package body Filesystem.FAT.Directories is
+               (Filename   => SName,
+                Extension  => SExt,
+                Attributes => Attributes,
+-               Reserved   => (others => ASCII.NUL),
++               Reserved   => Creation (E.Modified),
+                Cluster_H  =>
+                  Unsigned_16
+                    (Shift_Right
+                         (Unsigned_32 (E.Start_Cluster) and 16#FFFF_0000#, 16)),
+-               Time       => 0,
+-               Date       => 0,
++               Time       => E.Modified.Time,
++               Date       => E.Modified.Date,
+                Cluster_L  => Unsigned_16 (E.Start_Cluster and 16#FFFF#),
+                Size       => 0);
+ 
+diff --git a/src/filesystem/filesystem-fat-files.adb b/src/filesystem/filesystem-fat-files.adb
+index 960f45c..765df50 100644
+--- a/src/filesystem/filesystem-fat-files.adb
++++ b/src/filesystem/filesystem-fat-files.adb
+@@ -388,11 +388,11 @@ package body Filesystem.FAT.Files is
+       return OK;
+    end Read;
+ 
+-   -----------
+-   -- Write --
+-   -----------
++   ----------------
++   -- Write_Data --
++   ----------------
+ 
+-   function Write
++   function Write_Data
+      (File   : in out  FAT_File_Handle;
+       Addr   : System.Address;
+       Length : FAT_File_Size) return Status_Code
+@@ -496,6 +496,26 @@ package body Filesystem.FAT.Files is
+                 FAT_File_Size (File.Current_Block),
+             Data_Length / File.FS.Block_Size);
+ 
++         declare
++            Last_Cluster : Cluster_Type := File.Current_Cluster;
++            Next         : Cluster_Type;
++         begin
++            while N_Blocks < Data_Length / File.FS.Block_Size loop
++               Next := File.FS.Get_FAT (Last_Cluster);
++
++               if File.FS.Is_Last_Cluster (Next) then
++                  Next := File.FS.New_Cluster (Last_Cluster);
++               end if;
++
++               exit when Next /= Last_Cluster + 1;
++
++               Last_Cluster := Next;
++               N_Blocks := FAT_File_Size'Min
++                 (N_Blocks + FAT_File_Size (File.FS.Blocks_Per_Cluster),
++                  Data_Length / File.FS.Block_Size);
++            end loop;
++         end;
++
+          --  Writing all blocks in one operation
+          W_Length := N_Blocks * File.FS.Block_Size;
+ 
+@@ -532,6 +552,32 @@ package body Filesystem.FAT.Files is
+       end if;
+ 
+       return OK;
++   end Write_Data;
++
++   -----------
++   -- Write --
++   -----------
++
++   function Write
++     (File   : in out  FAT_File_Handle;
++      Addr   : System.Address;
++      Length : FAT_File_Size) return Status_Code
++   is
++      Sync_Size : constant FAT_File_Size := 2 ** 20;
++      Before    : constant FAT_File_Size := File.File_Index;
++      Status    : Status_Code;
++   begin
++      File.FS.Defer_Updates := True;
++      Status := Write_Data (File, Addr, Length);
++      File.FS.Defer_Updates := False;
++
++      if Status = OK
++        and then File.File_Index / Sync_Size /= Before / Sync_Size
++      then
++         Status := Flush (File);
++      end if;
++
++      return Status;
+    end Write;
+ 
+    -----------
+@@ -553,6 +599,14 @@ package body Filesystem.FAT.Files is
+          File.Buffer_Dirty := False;
+       end if;
+ 
++      if File.FS.Defer_Updates then
++         return OK;
++      end if;
++
++      if File.FS.Write_FAT /= OK then
++         return Disk_Error;
++      end if;
++
+       return Directories.Update_Entry (Parent => File.Parent,
+                                        Value  => File.D_Entry);
+    end Flush;
+diff --git a/src/filesystem/filesystem-fat.adb b/src/filesystem/filesystem-fat.adb
+index 272a9fe..25f3973 100644
+--- a/src/filesystem/filesystem-fat.adb
++++ b/src/filesystem/filesystem-fat.adb
+@@ -694,6 +694,25 @@ package body Filesystem.FAT is
+       return Ret;
+    end Create_File;
+ 
++   ----------------------
++   -- Create_Directory --
++   ----------------------
++
++   function Create_Directory
++     (FS   : in out FAT_Filesystem;
++      Path : String)
++      return Status_Code
++   is
++      Parent_E : FAT_Node;
++      Node     : FAT_Node;
++   begin
++      if Directories.Find (FS, Parent (Path), Parent_E) /= OK then
++         return No_Such_Path;
++      end if;
++
++      return Directories.Create_Subdir (Parent_E, -Basename (Path), Node);
++   end Create_Directory;
++
+    ------------
+    -- Unlink --
+    ------------
+@@ -722,6 +741,18 @@ package body Filesystem.FAT is
+                                        Ent => Node);
+    end Unlink;
+ 
++   Current_Clock : Clock_Function := null;
++
++   procedure Set_Clock (Clock : Clock_Function) is
++   begin
++      Current_Clock := Clock;
++   end Set_Clock;
++
++   function Now return Time_Stamp is
++     (if Current_Clock = null then (0, 0) else Current_Clock.all);
++
++   function Modified (E : FAT_Node) return Time_Stamp is (E.Modified);
++
+    ----------------------
+    -- Remove_Directory --
+    ----------------------
+@@ -948,6 +979,10 @@ package body Filesystem.FAT is
+       end if;
+ 
+       if Block_Num /= FS.FAT_Block then
++         if FS.Write_FAT /= OK then
++            return INVALID_CLUSTER;
++         end if;
++
+          FS.FAT_Block := Block_Num;
+ 
+          if not FS.Controller.Read
+@@ -998,6 +1033,10 @@ package body Filesystem.FAT is
+           Block_Offset (Cluster) * 4 / Block_Offset (FS.Block_Size);
+ 
+       if Block_Num /= FS.FAT_Block then
++         if FS.Write_FAT /= OK then
++            return Disk_Error;
++         end if;
++
+          FS.FAT_Block := Block_Num;
+ 
+          if not FS.Controller.Read (FS.LBA + FS.FAT_Block, FS.FAT_Window) then
+@@ -1009,14 +1048,34 @@ package body Filesystem.FAT is
+       Idx := Natural (FAT_File_Size (Cluster * 4) mod FS.Block_Size);
+ 
+       FS.FAT_Window (Idx .. Idx + 3) := From_Cluster (Value);
++      FS.FAT_Dirty := True;
+ 
+-      if not FS.Controller.Write (FS.LBA + FS.FAT_Block, FS.FAT_Window) then
+-         return Disk_Error;
++      if FS.Defer_Updates then
++         return OK;
+       end if;
+ 
+-      return OK;
++      return FS.Write_FAT;
+    end Set_FAT;
+ 
++   ---------------
++   -- Write_FAT --
++   ---------------
++
++   function Write_FAT
++     (FS : in out FAT_Filesystem) return Status_Code
++   is
++   begin
++      if FS.FAT_Dirty then
++         if not FS.Controller.Write (FS.LBA + FS.FAT_Block, FS.FAT_Window) then
++            return Disk_Error;
++         end if;
++
++         FS.FAT_Dirty := False;
++      end if;
++
++      return OK;
++   end Write_FAT;
++
+    ------------------
+    -- Write_FSInfo --
+    ------------------
+diff --git a/src/filesystem/filesystem-fat.ads b/src/filesystem/filesystem-fat.ads
+index fe20ec0..be77b1e 100644
+--- a/src/filesystem/filesystem-fat.ads
++++ b/src/filesystem/filesystem-fat.ads
+@@ -60,6 +60,15 @@ package Filesystem.FAT is
+ 
+    type FAT_Filesystem_Access is access all FAT_Filesystem;
+ 
++   type Time_Stamp is record
++      Date : Unsigned_16 := 0;
++      Time : Unsigned_16 := 0;
++   end record;
++
++   type Clock_Function is access function return Time_Stamp;
++
++   procedure Set_Clock (Clock : Clock_Function);
++
+    type FAT_Node is new Node_Handle with private;
+ 
+    -----------------------
+@@ -106,6 +115,7 @@ package Filesystem.FAT is
+      (E : FAT_Node) return Boolean;
+    function Is_Archive (E : FAT_Node) return Boolean;
+    overriding function Size (E : FAT_Node) return File_Size;
++   function Modified (E : FAT_Node) return Time_Stamp;
+    overriding procedure Close (E : in out FAT_Node);
+    overriding function Get_FS
+      (E : FAT_Node) return Any_Filesystem_Driver;
+@@ -142,6 +152,12 @@ package Filesystem.FAT is
+ 
+    overriding procedure Close (FS : in out FAT_Filesystem);
+ 
++   function Create_Directory
++     (FS   : in out FAT_Filesystem;
++      Path : String)
++      return Status_Code;
++   --  Creates the directory Path. Its parent directory must exist.
++
+    -----------------------
+    -- FAT FS PROPERTIES --
+    -----------------------
+@@ -312,9 +328,14 @@ private
+       Window          : Block (0 .. 511);
+       FAT_Block       : Block_Offset := Block_Offset'Last;
+       FAT_Window      : Block (0 .. 511);
++      FAT_Dirty       : Boolean := False;
++      Defer_Updates   : Boolean := False;
+       Root_Entry      : aliased FAT_Node;
+    end record;
+ 
++   function Write_FAT
++     (FS : in out FAT_Filesystem) return Status_Code;
++
+    function Ensure_Block
+      (FS                : in out FAT_Filesystem;
+       Block             : Block_Offset)
+@@ -444,6 +465,8 @@ private
+       Handle  : out FAT_Directory_Handle_Access)
+       return Status_Code;
+ 
++   function Now return Time_Stamp;
++
+    type FAT_Directory_Entry_Attribute is record
+       Read_Only    : Boolean;
+       Hidden       : Boolean;
+@@ -461,6 +484,7 @@ private
+       Attributes    : FAT_Directory_Entry_Attribute;
+       Start_Cluster : Cluster_Type; --  The content of this entry
+       Size          : FAT_File_Size;
++      Modified      : Time_Stamp;
+ 
+       Index         : Entry_Index;
+       --  Index of the FAT_Directory_Intry within Parent's content
+diff --git a/src/sdmmc/sdmmc_init.adb b/src/sdmmc/sdmmc_init.adb
+index 0b1c2b0..4bb2965 100644
+--- a/src/sdmmc/sdmmc_init.adb
++++ b/src/sdmmc/sdmmc_init.adb
+@@ -338,8 +338,14 @@ package body SDMMC_Init is
+                   return;
+                end if;
+ 
++               for I in Switch_Status'Range loop
++                  Switch_Status (I) := BE32_To_Host (Switch_Status (I));
++               end loop;
++
+                --  Switch to 50Mhz
+-               Set_Clock (This, 50_000_000);
++               if (Shift_Right (Switch_Status (5), 24) and 16#F#) = 1 then
++                  Set_Clock (This, 50_000_000);
++               end if;
+             end if;
+          end;
+       end if;

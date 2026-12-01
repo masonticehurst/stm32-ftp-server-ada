@@ -20,12 +20,14 @@ enet = "^1.0.0"
 enet_stm32 = "^1.0.0"
 
 [build-switches]
-"*".optimization = ["-O0", "-g"]
+"*".optimization = ["-O2", "-g"]
 
 [[pins]]
 gnat_arm_elf = { version='12.2.1' }
-stm32_hal = { url='https://github.com/GNAT-Academic-Program/stm32_hal.git' }
-stm32f746disco = { url='https://github.com/GNAT-Academic-Program/stm32f746disco.git' }
-adl_middleware = { url='https://github.com/Fabien-Chouteau/adl-middleware' }
-stm32_gui = { url='https://github.com/GNAT-Academic-Program/stm32_gui.git' }
-enet_stm32 = { version='1.0.0' }
+stm32_hal = { path='lib/stm32_hal' }
+stm32f746disco = { path='lib/stm32f746disco' }
+adl_middleware = { path='lib/adl_middleware' }
+stm32_gui = { path='lib/stm32_gui' }
+enet_stm32 = { path='lib/enet_stm32' }
+enet = { path='lib/enet' }
+hal = { path='lib/hal' }

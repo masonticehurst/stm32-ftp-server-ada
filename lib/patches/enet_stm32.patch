@@ -1,0 +1,102 @@
+diff --git a/src/net-stm32_interfaces.adb b/src/net-stm32_interfaces.adb
+index 3b4d3c4..2265f09 100644
+--- a/src/net-stm32_interfaces.adb
++++ b/src/net-stm32_interfaces.adb
+@@ -101,6 +101,14 @@ package body Net.STM32_Interfaces is
+       end if;
+    end Next_Tx;
+ 
++   procedure Settle is
++      Ignore : Net.STM32_SVD.Ethernet.DMAOMR_Register;
++   begin
++      for I in 1 .. 100 loop
++         Ignore := Ethernet_DMA_Periph.DMAOMR;
++      end loop;
++   end Settle;
++
+    protected Transmit_Queue with Priority => Net.Network_Priority is
+       entry Send (Buf : in out Net.Buffers.Buffer_Type);
+ 
+@@ -217,7 +225,7 @@ package body Net.STM32_Interfaces is
+ 
+          Ethernet_DMA_Periph.DMAOMR.ST := True;
+          if Ethernet_DMA_Periph.DMASR.TBUS then
+-            Ethernet_DMA_Periph.DMASR.TBUS := True;
++            Ethernet_DMA_Periph.DMASR := (TBUS => True, others => <>);
+          end if;
+          if Ethernet_DMA_Periph.DMASR.TPS = 6 then
+             Ethernet_DMA_Periph.DMAOMR.ST := False;
+@@ -231,7 +239,7 @@ package body Net.STM32_Interfaces is
+       procedure Transmit_Interrupt is
+          Tx   : Tx_Ring_Access;
+       begin
+-         loop
++         while Tx_Space < Tx_Ring'Length loop
+             Tx := Tx_Ring (Dma_Tx)'Access;
+             Cortex_M.Cache.Invalidate_DCache (Tx.Desc'Address, Tx.Desc'Size / 8);
+             exit when Tx.Desc.Tdes0.Own = 1;
+@@ -240,8 +248,8 @@ package body Net.STM32_Interfaces is
+             Net.Buffers.Release (Tx.Buffer);
+             Tx_Space := Tx_Space + 1;
+             Dma_Tx := Next_Tx (Dma_Tx);
+-            exit when Dma_Tx = Cur_Tx;
+          end loop;
++         Tx_Ready := Tx_Space > 0;
+          Ethernet_DMA_Periph.DMATPDR := 1;
+       end Transmit_Interrupt;
+ 
+@@ -267,6 +275,8 @@ package body Net.STM32_Interfaces is
+                Tx_Ring (I).Desc.Tdes3 := System.Null_Address;
+             end if;
+          end loop;
++         Cortex_M.Cache.Clean_DCache
++           (Tx_Ring.all'Address, Tx_Ring.all'Size / 8);
+          Tx_Space := Tx_Ring'Length;
+          Tx_Ready := True;
+          Cur_Tx   := 0;
+@@ -279,7 +289,16 @@ package body Net.STM32_Interfaces is
+ 
+          --  Use Store-and-forward mode for the TCP/UDP/ICMP/IP checksum offload calculation.
+          Ethernet_DMA_Periph.DMAOMR.TSF := True;
++         Settle;
+          Ethernet_DMA_Periph.DMAOMR.SR := True;
++         Settle;
++         Ethernet_DMA_Periph.DMAOMR.FTF := True;
++         while Ethernet_DMA_Periph.DMAOMR.FTF loop
++            null;
++         end loop;
++         Settle;
++         Ethernet_DMA_Periph.DMAOMR.ST := True;
++         Settle;
+       end Initialize;
+ 
+       --  ------------------------------
+@@ -429,18 +448,21 @@ package body Net.STM32_Interfaces is
+       end Initialize;
+ 
+       procedure Interrupt is
++         Status : constant Net.STM32_SVD.Ethernet.DMASR_Register :=
++           Ethernet_DMA_Periph.DMASR;
+       begin
+-         if Ethernet_DMA_Periph.DMASR.RS then
+-            Ethernet_DMA_Periph.DMASR.RS := True;
++         Ethernet_DMA_Periph.DMASR :=
++           (RS   => Status.RS,
++            TS   => Status.TS,
++            TBUS => Status.TBUS,
++            NIS  => Status.NIS,
++            others => <>);
++         if Status.RS then
+             Receive_Queue.Receive_Interrupt;
+          end if;
+-         if Ethernet_DMA_Periph.DMASR.TS then
+-            Ethernet_DMA_Periph.DMASR.TS := True;
++         if Status.TS then
+             Transmit_Queue.Transmit_Interrupt;
+-         elsif Ethernet_DMA_Periph.DMASR.TBUS then
+-            Ethernet_DMA_Periph.DMASR.TBUS := True;
+          end if;
+-         Ethernet_DMA_Periph.DMASR.NIS := True;
+       end Interrupt;
+ 
+       --  ------------------------------

@@ -1,0 +1,61 @@
+diff --git a/src/net-dhcp.adb b/src/net-dhcp.adb
+index b9fe1ed..9f18291 100644
+--- a/src/net-dhcp.adb
++++ b/src/net-dhcp.adb
+@@ -315,7 +315,9 @@ package body Net.DHCP is
+       end if;
+ 
+       --  Option 54: DHCP Server Identifier.
+-      if not (Request.Current in STATE_BOUND | STATE_RENEWING | STATE_REBINDING) then
++      if Kind /= DHCP_DISCOVER
++        and then not (Request.Current in STATE_BOUND | STATE_RENEWING | STATE_REBINDING)
++      then
+          Packet.Put_Uint8 (54);
+          Packet.Put_Uint8 (4);
+          Packet.Put_Ip (Request.Server_Ip);
+@@ -356,6 +358,9 @@ package body Net.DHCP is
+ 
+       --  Option 255: End
+       Packet.Put_Uint8 (OPT_END);
++      while Packet.Get_Data_Size (Net.Buffers.UDP_PACKET) < 300 loop
++         Packet.Put_Uint8 (0);
++      end loop;
+    end Fill_Options;
+ 
+    --  ------------------------------
+@@ -505,7 +510,7 @@ package body Net.DHCP is
+       Hdr.Htype := 1;
+       Hdr.Hlen  := 6;
+       Hdr.Hops  := 0;
+-      Hdr.Flags := 0;
++      Hdr.Flags := Net.Headers.To_Network (16#8000#);
+       Hdr.Xid1  := Net.Uint16 (Request.Xid and 16#0ffff#);
+       Hdr.Xid2  := Net.Uint16 (Shift_Right (Request.Xid, 16));
+       Hdr.Secs  := Net.Headers.To_Network (Request.Secs);
+@@ -543,7 +548,7 @@ package body Net.DHCP is
+       Hdr.Htype := 1;
+       Hdr.Hlen  := 6;
+       Hdr.Hops  := 0;
+-      Hdr.Flags := 0;
++      Hdr.Flags := Net.Headers.To_Network (16#8000#);
+       Hdr.Xid1  := Net.Uint16 (Request.Xid and 16#0ffff#);
+       Hdr.Xid2  := Net.Uint16 (Shift_Right (Request.Xid, 16));
+       Hdr.Secs  := Net.Headers.To_Network (Request.Secs);
+@@ -587,7 +592,7 @@ package body Net.DHCP is
+       Hdr.Htype := 1;
+       Hdr.Hlen  := 6;
+       Hdr.Hops  := 0;
+-      Hdr.Flags := 0;
++      Hdr.Flags := Net.Headers.To_Network (16#8000#);
+       Hdr.Xid1  := Net.Uint16 (Request.Xid and 16#0ffff#);
+       Hdr.Xid2  := Net.Uint16 (Shift_Right (Request.Xid, 16));
+       Hdr.Secs  := 0;
+@@ -628,7 +633,7 @@ package body Net.DHCP is
+       Hdr.Htype := 1;
+       Hdr.Hlen  := 6;
+       Hdr.Hops  := 0;
+-      Hdr.Flags := 0;
++      Hdr.Flags := Net.Headers.To_Network (16#8000#);
+       Hdr.Xid1  := Net.Uint16 (Request.Xid and 16#0ffff#);
+       Hdr.Xid2  := Net.Uint16 (Shift_Right (Request.Xid, 16));
+       Hdr.Secs  := 0;
